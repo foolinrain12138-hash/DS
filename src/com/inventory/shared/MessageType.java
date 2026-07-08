@@ -7,5 +7,6 @@ public enum MessageType {
     LOCK_PRODUCT_REQ,
     PURCHASE_REQ,
     PURCHASE_RES,
-    ERROR_RES
+    ERROR_RES,
+    SYNC_REQ
 }
