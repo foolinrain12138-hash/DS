@@ -17,11 +17,7 @@ public class ServerMain {
     public static ConcurrentHashMap<String, Product> inventoryDb = new ConcurrentHashMap<>();
     private static final ExecutorService threadPool = Executors.newCachedThreadPool();
 
-    public static void main(String[] args) {
-        inventoryDb.put("P001", new Product("P001", "MacBook Pro", 10, 1999.99));
-        inventoryDb.put("P002", new Product("P002", "iPhone 15", 50, 999.99));
-
-        public static void replicateToSlave(Product updatedProduct) {
+    public static void replicateToSlave(Product updatedProduct) {
         threadPool.execute(() -> {
             try (Socket socket = new Socket("127.0.0.1", 8889);
                  ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream());
@@ -36,6 +32,10 @@ public class ServerMain {
             }
         });
     }
+
+    public static void main(String[] args) {
+        inventoryDb.put("P001", new Product("P001", "MacBook Pro", 10, 1999.99));
+        inventoryDb.put("P002", new Product("P002", "iPhone 15", 50, 999.99));
 
         int port = 8888;
 
