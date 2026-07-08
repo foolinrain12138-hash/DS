@@ -54,14 +54,61 @@ class ClientHandler implements Runnable {
                 Message reqMsg = (Message) in.readObject();
                 if (reqMsg == null) break;
 
-                System.out.println("Received request from client [" + reqMsg.getClientId() + "]: " + reqMsg.getType());
+                System.out.println("Received [" + reqMsg.getType() + "] from client: " + reqMsg.getClientId());
+                Message resMsg = null;
 
-                Message resMsg = new Message(MessageType.QUERY_STOCK_RES, reqMsg.getClientId(), "Request received by server.");
-                out.writeObject(resMsg);
-                out.flush();
+                switch (reqMsg.getType()) {
+                    case QUERY_STOCK_REQ:
+                        String queryProductId = (String) reqMsg.getPayload();
+                        Product queriedProduct = ServerMain.inventoryDb.get(queryProductId);
+                        
+                        if (queriedProduct != null) {
+                            resMsg = new Message(MessageType.QUERY_STOCK_RES, reqMsg.getClientId(), queriedProduct);
+                        } else {
+                            resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Product not found.");
+                            resMsg.setSuccess(false);
+                        }
+                        break;
+
+                    case PURCHASE_REQ:
+                        Product clientProductData = (Product) reqMsg.getPayload();
+                        String buyProductId = clientProductData.getProductId();
+                        Product serverProduct = ServerMain.inventoryDb.get(buyProductId);
+
+                        if (serverProduct == null) {
+                            resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Product not found.");
+                            resMsg.setSuccess(false);
+                            break;
+                        }
+
+                        synchronized (serverProduct) {
+                            if (serverProduct.getVersion() != clientProductData.getVersion()) {
+                                resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Version conflict! Data modified by another user. Please refresh.");
+                                resMsg.setSuccess(false);
+                            } else if (serverProduct.getStockQuantity() <= 0) {
+                                resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Out of stock.");
+                                resMsg.setSuccess(false);
+                            } else {
+                                serverProduct.setStockQuantity(serverProduct.getStockQuantity() - 1);
+                                serverProduct.incrementVersion();
+                                resMsg = new Message(MessageType.PURCHASE_RES, reqMsg.getClientId(), "Purchase successful! New Stock: " + serverProduct.getStockQuantity());
+                            }
+                        }
+                        break;
+
+                    default:
+                        resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Unsupported request type.");
+                        resMsg.setSuccess(false);
+                        break;
+                }
+
+                if (resMsg != null) {
+                    out.writeObject(resMsg);
+                    out.flush();
+                }
             }
         } catch (Exception e) {
-            System.out.println("Client disconnected or error occurred: " + e.getMessage());
+            System.out.println("Client disconnected.");
         }
     }
 }
