@@ -107,6 +107,9 @@ class ClientHandler implements Runnable {
                             } else {
                                 serverProduct.setStockQuantity(serverProduct.getStockQuantity() - 1);
                                 serverProduct.incrementVersion();
+
+                                ServerMain.replicateToSlave(serverProduct);
+                                
                                 resMsg = new Message(MessageType.PURCHASE_RES, reqMsg.getClientId(), "Purchase successful! New Stock: " + serverProduct.getStockQuantity());
                             }
                         }
