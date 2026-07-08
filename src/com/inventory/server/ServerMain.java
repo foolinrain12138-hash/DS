@@ -16,10 +16,7 @@ import java.util.concurrent.PriorityBlockingQueue;
 public class ServerMain {
     
     public static ConcurrentHashMap<String, Product> inventoryDb = new ConcurrentHashMap<>();
-    
-    // 【新增】调度核心：基于优先级的阻塞队列
     public static PriorityBlockingQueue<RequestTask> taskQueue = new PriorityBlockingQueue<>();
-    
     private static final ExecutorService threadPool = Executors.newCachedThreadPool();
 
     public static void replicateToSlave(Product updatedProduct) {
@@ -42,7 +39,6 @@ public class ServerMain {
         inventoryDb.put("P001", new Product("P001", "MacBook Pro", 10, 1999.99));
         inventoryDb.put("P002", new Product("P002", "iPhone 15", 50, 999.99));
 
-        // 【新增】启动 3 个后台工人线程，专门负责按照优先级处理任务队列
         for (int i = 0; i < 3; i++) {
             new Thread(new WorkerThread()).start();
         }
@@ -56,7 +52,6 @@ public class ServerMain {
             while (true) {
                 Socket clientSocket = serverSocket.accept();
                 System.out.println("New client connected: " + clientSocket.getInetAddress());
-                // 前台接待员只负责接单
                 threadPool.execute(new ClientHandler(clientSocket));
             }
         } catch (Exception e) {
@@ -65,7 +60,6 @@ public class ServerMain {
     }
 }
 
-// 【新增】任务对象：实现 Comparable 以支持优先级排序
 class RequestTask implements Comparable<RequestTask> {
     Message reqMsg;
     ObjectOutputStream out;
@@ -75,7 +69,6 @@ class RequestTask implements Comparable<RequestTask> {
         this.reqMsg = reqMsg;
         this.out = out;
         
-        // 核心调度策略：购买请求优先级最高 (数值越小优先级越高)
         if (reqMsg.getType() == MessageType.PURCHASE_REQ) {
             this.priority = 1;
         } else if (reqMsg.getType() == MessageType.QUERY_STOCK_REQ) {
@@ -91,7 +84,6 @@ class RequestTask implements Comparable<RequestTask> {
     }
 }
 
-// 客户端接待员：只接收消息并放进调度队列
 class ClientHandler implements Runnable {
     private Socket socket;
 
@@ -109,7 +101,6 @@ class ClientHandler implements Runnable {
                 Message reqMsg = (Message) in.readObject();
                 if (reqMsg == null) break;
                 
-                // 将任务打包并投入优先级队列，由后台 Scheduler 处理
                 ServerMain.taskQueue.put(new RequestTask(reqMsg, out));
                 System.out.println("Task queued: [" + reqMsg.getType() + "] from " + reqMsg.getClientId());
             }
@@ -119,13 +110,11 @@ class ClientHandler implements Runnable {
     }
 }
 
-// 【新增】后台处理员：从优先级队列里拿出最重要的任务进行处理（包含之前的核心业务逻辑）
 class WorkerThread implements Runnable {
     @Override
     public void run() {
         while (true) {
             try {
-                // take() 方法会自动拿出优先级最高的任务
                 RequestTask task = ServerMain.taskQueue.take();
                 Message reqMsg = task.reqMsg;
                 ObjectOutputStream out = task.out;
@@ -147,7 +136,11 @@ class WorkerThread implements Runnable {
                         break;
 
                     case PURCHASE_REQ:
-                        Product clientProductData = (Product) reqMsg.getPayload();
+                        // 【联合升级】解析客户端发来的数组包裹，提取商品对象和购买数量
+                        Object[] payloadData = (Object[]) reqMsg.getPayload();
+                        Product clientProductData = (Product) payloadData[0];
+                        int buyAmount = (int) payloadData[1];
+
                         String buyProductId = clientProductData.getProductId();
                         Product serverProduct = ServerMain.inventoryDb.get(buyProductId);
 
@@ -161,11 +154,17 @@ class WorkerThread implements Runnable {
                             if (serverProduct.getVersion() != clientProductData.getVersion()) {
                                 resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Version conflict! Data modified by another user. Please refresh.");
                                 resMsg.setSuccess(false);
-                            } else if (serverProduct.getStockQuantity() <= 0) {
-                                resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "Out of stock.");
+                            } else if (buyAmount <= 0) {
+                                // 【安全修复】服务器端终极校验，防止黑客绕过客户端直接发包刷库存（服务器防小人）
+                                resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "非法操作：购买数量必须为正数！");
+                                resMsg.setSuccess(false);
+                            } else if (serverProduct.getStockQuantity() < buyAmount) {
+                                // 【联合升级】判断库存是否够扣
+                                resMsg = new Message(MessageType.ERROR_RES, reqMsg.getClientId(), "库存不足！当前仅剩: " + serverProduct.getStockQuantity());
                                 resMsg.setSuccess(false);
                             } else {
-                                serverProduct.setStockQuantity(serverProduct.getStockQuantity() - 1);
+                                // 【联合升级】动态扣减数量
+                                serverProduct.setStockQuantity(serverProduct.getStockQuantity() - buyAmount);
                                 serverProduct.incrementVersion();
 
                                 ServerMain.replicateToSlave(serverProduct);
@@ -182,14 +181,15 @@ class WorkerThread implements Runnable {
                 }
 
                 if (resMsg != null) {
-                    // 同步发送响应给客户端，防止多个线程同时向同一个客户端写数据导致流混乱
                     synchronized (out) {
                         out.writeObject(resMsg);
                         out.flush();
+                        // 【核心修复】强制清除序列化缓存，确保发送最新的商品状态！
+                        out.reset(); 
                     }
                 }
             } catch (Exception e) {
-                // 忽略个别任务异常，保证后台线程继续运行
+                // 忽略个别任务异常
             }
         }
     }

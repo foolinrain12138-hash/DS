@@ -2,6 +2,7 @@ package com.inventory.client;
 
 import com.inventory.shared.Message;
 import com.inventory.shared.MessageType;
+import com.inventory.shared.Product; // 记得导入 Product
 
 import javax.swing.*;
 import java.awt.*;
@@ -23,78 +24,66 @@ public class ClientMain extends JFrame {
     private ObjectOutputStream out;
     private ObjectInputStream in;
     private boolean isConnected = false;
+    
+    // 缓存当前查询到的最新商品信息，用于乐观锁校验
+    private Product currentProduct = null;
 
     public ClientMain() {
-        // 1. 设置主窗口属性
         setTitle("库存系统客户端 (Inventory Client)");
         setSize(600, 400);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLayout(new BorderLayout(10, 10));
 
-        // 2. 顶部面板 (服务器信息与用户名)
+        // 顶部面板
         JPanel topPanel = new JPanel(new FlowLayout());
         topPanel.add(new JLabel("Server Address:"));
         txtServerAddress = new JTextField("localhost", 10);
         topPanel.add(txtServerAddress);
-        
         topPanel.add(new JLabel("Port Number:"));
-        txtPort = new JTextField("1500", 5);
+        txtPort = new JTextField("8888", 5); // 默认改为队友的8888端口
         topPanel.add(txtPort);
-        
         topPanel.add(new JLabel("Username:"));
         txtUsername = new JTextField(10);
         topPanel.add(txtUsername);
-        
         add(topPanel, BorderLayout.NORTH);
 
-        // 3. 左侧操作面板 (登录、登出、查库存)
+        // 左侧操作面板
         JPanel leftPanel = new JPanel(new GridLayout(3, 1, 5, 5));
         leftPanel.setPreferredSize(new Dimension(120, 0));
-        
         btnLogin = new JButton("Login");
         btnLogout = new JButton("Logout");
         btnStockCheck = new JButton("StockCheck");
-        
-        // 初始状态下禁用部分按钮
         btnLogout.setEnabled(false);
         btnStockCheck.setEnabled(false);
-
         leftPanel.add(btnLogin);
         leftPanel.add(btnLogout);
         leftPanel.add(btnStockCheck);
-        
         add(leftPanel, BorderLayout.WEST);
 
-        // 4. 中央控制台面板 (显示日志和信息)
+        // 中央控制台
         txtConsole = new JTextArea();
         txtConsole.setEditable(false);
         txtConsole.setLineWrap(true);
         JScrollPane scrollPane = new JScrollPane(txtConsole);
         add(scrollPane, BorderLayout.CENTER);
 
-        // 5. 底部面板 (下单操作)
+        // 底部面板
         JPanel bottomPanel = new JPanel(new FlowLayout());
         bottomPanel.add(new JLabel("Product ID:"));
         txtProduct = new JTextField(8);
         bottomPanel.add(txtProduct);
-        
         bottomPanel.add(new JLabel("Number:"));
         txtNumber = new JTextField("0", 5);
         bottomPanel.add(txtNumber);
-        
         btnOrder = new JButton("Order");
-        btnOrder.setEnabled(false); // 登录前禁用
+        btnOrder.setEnabled(false);
         bottomPanel.add(btnOrder);
-        
         add(bottomPanel, BorderLayout.SOUTH);
 
-        // 6. 绑定按钮点击事件
         setupActionListeners();
     }
 
-    // === 事件监听与逻辑控制 ===
     private void setupActionListeners() {
-        // 登录按钮逻辑
         btnLogin.addActionListener(e -> {
             String username = txtUsername.getText().trim();
             if (username.isEmpty()) {
@@ -104,38 +93,55 @@ public class ClientMain extends JFrame {
             connectToServer();
         });
 
-        // 登出按钮逻辑
         btnLogout.addActionListener(e -> disconnectFromServer());
 
-        // 查询库存按钮逻辑
         btnStockCheck.addActionListener(e -> {
             if (!isConnected) return;
-            // 构建查询消息并发送给服务器
-            Message msg = new Message(MessageType.QUERY_STOCK_REQ, txtUsername.getText(), "ALL");
+            String productId = txtProduct.getText().trim();
+            if (productId.isEmpty()) {
+                appendLog("系统提示：查库存前，请先在下方输入 Product ID (如: P001)！");
+                return;
+            }
+            Message msg = new Message(MessageType.QUERY_STOCK_REQ, txtUsername.getText(), productId);
             sendMessage(msg);
-            appendLog("客户端：正在查询库存...");
+            appendLog("客户端：正在查询商品 " + productId + " 的库存...");
         });
 
-        // 下单按钮逻辑 (触发服务器端的并发与锁定测试)
         btnOrder.addActionListener(e -> {
             if (!isConnected) return;
             String productId = txtProduct.getText().trim();
             String numberStr = txtNumber.getText().trim();
             
-            if (productId.isEmpty() || numberStr.isEmpty() || numberStr.equals("0")) {
+            if (productId.isEmpty() || numberStr.isEmpty()) {
                 appendLog("系统提示：请输入有效的商品ID和数量！");
                 return;
             }
             
-            // 构建购买消息
-            String payload = productId + "," + numberStr; 
-            Message msg = new Message(MessageType.PURCHASE_REQ, txtUsername.getText(), payload);
-            sendMessage(msg);
-            appendLog("客户端：向服务器发送购买请求 - " + productId + " x " + numberStr);
+            // 乐观锁保护：强制要求先查库存
+            if (currentProduct == null || !currentProduct.getProductId().equals(productId)) {
+                appendLog("系统提示：触发乐观锁保护！请先点击 StockCheck 查询最新库存，获取数据版本号后再下单！");
+                return;
+            }
+            
+            try {
+                int buyAmount = Integer.parseInt(numberStr);
+                // 【安全修复】拦截负数和零的购买数量（客户端防君子）
+                if (buyAmount <= 0) {
+                    appendLog("系统提示：非法输入！购买数量必须大于 0！");
+                    return;
+                }
+
+                // 【联合升级】将商品对象和购买数量一起打包进 Object 数组发送给服务器
+                Object[] payloadData = new Object[]{currentProduct, buyAmount};
+                Message msg = new Message(MessageType.PURCHASE_REQ, txtUsername.getText(), payloadData);
+                sendMessage(msg);
+                appendLog("客户端：向服务器发送购买请求 - " + productId + " 数量: " + buyAmount + " (携带数据版本号: v" + currentProduct.getVersion() + ")");
+            } catch (NumberFormatException ex) {
+                appendLog("系统提示：数量必须是整数！");
+            }
         });
     }
 
-    // === 网络底层方法 ===
     private void connectToServer() {
         try {
             String ip = txtServerAddress.getText().trim();
@@ -144,16 +150,10 @@ public class ClientMain extends JFrame {
             appendLog("正在连接服务器 " + ip + ":" + port + "...");
             socket = new Socket(ip, port);
             
-            // 获取输入输出流 (务必先建 Output 再建 Input，防止死锁)
             out = new ObjectOutputStream(socket.getOutputStream());
             in = new ObjectInputStream(socket.getInputStream());
             isConnected = true;
             
-            // 发送登录验证消息
-            Message loginMsg = new Message(MessageType.LOGIN_REQ, txtUsername.getText(), null);
-            sendMessage(loginMsg);
-            
-            // 更新 UI 状态
             btnLogin.setEnabled(false);
             txtUsername.setEditable(false);
             btnLogout.setEnabled(true);
@@ -161,7 +161,6 @@ public class ClientMain extends JFrame {
             btnOrder.setEnabled(true);
             appendLog("系统提示：连接成功！已登录为: " + txtUsername.getText());
 
-            // 开启一个独立线程持续监听服务器发来的消息
             new Thread(this::listenForServerMessages).start();
             
         } catch (Exception ex) {
@@ -182,8 +181,8 @@ public class ClientMain extends JFrame {
             btnLogout.setEnabled(false);
             btnStockCheck.setEnabled(false);
             btnOrder.setEnabled(false);
+            currentProduct = null; // 清除缓存
             appendLog("系统提示：已断开与服务器的连接。");
-            
         } catch (Exception ex) {
             appendLog("断开连接时发生错误: " + ex.getMessage());
         }
@@ -201,9 +200,7 @@ public class ClientMain extends JFrame {
     private void listenForServerMessages() {
         try {
             while (isConnected) {
-                // 阻塞等待接收服务器回复的消息
                 Message response = (Message) in.readObject();
-                // 收到消息后，在主线程更新 GUI 控制台
                 SwingUtilities.invokeLater(() -> processServerResponse(response));
             }
         } catch (Exception ex) {
@@ -217,15 +214,18 @@ public class ClientMain extends JFrame {
     }
 
     private void processServerResponse(Message response) {
-        // 根据服务器返回的消息类型进行不同的处理
         switch (response.getType()) {
             case QUERY_STOCK_RES:
                 appendLog("--- 最新库存信息 ---");
-                appendLog(response.getPayload().toString());
+                Product p = (Product) response.getPayload();
+                currentProduct = p; // 更新本地缓存的商品信息（包含最新版本号）
+                appendLog(String.format("商品ID: %s | 名称: %s | 库存: %d | 当前版本号: v%d", 
+                        p.getProductId(), p.getProductName(), p.getStockQuantity(), p.getVersion()));
                 break;
             case PURCHASE_RES:
                 if (response.isSuccess()) {
                     appendLog("✅ 购买成功！" + response.getPayload().toString());
+                    currentProduct = null; // 购买成功后清空缓存，强制下次购买前查库存
                 } else {
                     appendLog("❌ 购买失败：" + response.getPayload().toString());
                 }
@@ -241,16 +241,12 @@ public class ClientMain extends JFrame {
 
     private void appendLog(String text) {
         txtConsole.append(text + "\n");
-        // 自动滚动到最底部
         txtConsole.setCaretPosition(txtConsole.getDocument().getLength());
     }
 
-    // 程序入口点
     public static void main(String[] args) {
-        // 确保 GUI 在 Event Dispatch Thread 中创建，避免线程安全问题
         SwingUtilities.invokeLater(() -> {
             ClientMain client = new ClientMain();
-            // 居中显示窗口
             client.setLocationRelativeTo(null);
             client.setVisible(true);
         });
