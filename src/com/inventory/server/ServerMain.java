@@ -21,6 +21,22 @@ public class ServerMain {
         inventoryDb.put("P001", new Product("P001", "MacBook Pro", 10, 1999.99));
         inventoryDb.put("P002", new Product("P002", "iPhone 15", 50, 999.99));
 
+        public static void replicateToSlave(Product updatedProduct) {
+        threadPool.execute(() -> {
+            try (Socket socket = new Socket("127.0.0.1", 8889);
+                 ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream());
+                 ObjectInputStream in = new ObjectInputStream(socket.getInputStream())) {
+                
+                Message syncMsg = new Message(MessageType.SYNC_REQ, "MASTER_SERVER", updatedProduct);
+                out.writeObject(syncMsg);
+                out.flush();
+                System.out.println("Replication success: " + updatedProduct.getProductId());
+            } catch (Exception e) {
+                System.out.println("Replication failed. Slave Server might be down.");
+            }
+        });
+    }
+
         int port = 8888;
 
         try (ServerSocket serverSocket = new ServerSocket(port)) {
